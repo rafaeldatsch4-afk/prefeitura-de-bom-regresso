@@ -1120,6 +1120,9 @@ button.chat-receipt{border:0;background:transparent;padding:0;font:inherit;font-
 .chat-scroll-bottom{position:absolute;right:16px;bottom:14px;width:38px;height:38px;border-radius:50%;border:1px solid var(--border);background:var(--card);color:var(--text);box-shadow:0 5px 16px rgba(0,0,0,.16);z-index:4;cursor:pointer}
 .chat-reply-preview,.chat-attachment-preview{background:var(--card)}
 .chat-composer-wrap{background:var(--card);border-top:1px solid var(--border);padding:8px 10px}
+.chat-send-status{display:flex;flex-wrap:wrap;gap:6px;align-items:center;padding:2px 2px 8px;font-size:13px;color:var(--text)}
+.chat-send-status span{flex:1 1 180px}
+.chat-send-status .btn{padding:6px 9px;min-height:36px;font-size:12px}
 .chat-composer{display:grid;grid-template-columns:38px 1fr 38px 42px;align-items:end;gap:5px;padding:0;border:0;background:transparent}
 .chat-composer textarea{min-height:42px;max-height:120px;border:1px solid var(--border);border-radius:22px;background:var(--bg);padding:11px 14px;resize:none;outline:0;font:inherit;color:var(--text);line-height:1.25}
 .chat-composer textarea:focus{border-color:rgba(64,111,151,.48);box-shadow:0 0 0 3px rgba(64,111,151,.08)}
@@ -1814,7 +1817,7 @@ const CHAT_LAST_READ_PREFIX='bom_regresso_chat_last_read_'+DATA_NAMESPACE+'_';
 const CHAT_NOTIFY_SETTINGS_KEY='bom_regresso_chat_notify_'+DATA_NAMESPACE;
 let chatSearchKind='',chatMessages=[],chatReady=false,chatUnread=0,chatPendingAttachment=null,chatRecorder=null,chatRecorderStream=null,chatAudioChunks=[],chatRecordingTimer=null,chatRecordingStartedAt=0,chatRecordingCancelled=false,chatRecordingSendOnStop=false;
 let chatRecordGesture={pointerId:null,pointerDown:false,startX:0,startY:0,longPressTimer:null,mode:'idle',locked:false,cancelCandidate:false,lockCandidate:false};
-let chatReplyTarget=null,chatSearchTerm='',chatAutoScroll=true,chatLastRenderedCount=0,chatSending=false;
+let chatReplyTarget=null,chatSearchTerm='',chatAutoScroll=true,chatLastRenderedCount=0;
 const chatMediaCache=new Map();let chatMediaObserver=null,chatMicPrefetch=null;
 let chatPresenceCollection=null,chatPresenceUnsub=null,chatPresence=[],chatTypingTimer=null,chatPresenceTimer=null,chatTypingSentAt=0,chatTypingRowEl=null,chatTypingTick=null;
 const chatTypingSeen=new Map(); // operatorId -> {key, at}: quando ESTE aparelho viu a pessoa digitar (não depende do relógio do outro)
@@ -2584,12 +2587,6 @@ function chatAttachmentMeta(a){
   if(!a)return null;
   return {kind:a.kind||'file',name:String(a.name||'Anexo').slice(0,120),type:String(a.type||'application/octet-stream').slice(0,120),size:Number(a.size||0),duration:Number(a.duration||0)||0,...(/^[0-9]{8,64}$/.test(a.wave||'')?{wave:a.wave}:{})}
 }
-async function storeChatMedia(a,owner){
-  if(!a?.dataUrl||!chatMediaCollection)return {attachment:a,mediaId:''};
-  const ref=chatMediaCollection.doc(),meta=chatAttachmentMeta(a);
-  await ref.set({...meta,dataUrl:a.dataUrl,ownerId:owner?.id||'',ownerUid:chatUid(),ownerName:owner?.name||'',createdAt:nowISO()});
-  return {attachment:{...meta,mediaId:ref.id},mediaId:ref.id}
-}
 async function getChatMedia(mediaId){
   if(!mediaId)return null;
   if(chatMediaCache.has(mediaId))return chatMediaCache.get(mediaId);
@@ -3264,6 +3261,15 @@ function updateChatComposerState(){
   const hasContent=!!String(input?.value||'').trim()||!!chatPendingAttachment;
   if(send)send.classList.toggle('hidden',!hasContent);
   if(mic)mic.classList.toggle('hidden',hasContent);
+  const status=document.getElementById('chatSendStatus');
+  if(!status)return;
+  const queue=chatOutbox.get(currentProfile()?.id);
+  const failed=!!queue?.failed;
+  status.classList.toggle('hidden',!failed);
+  if(failed){
+    const count=queue.jobs.length;
+    status.querySelector('span').textContent=count===1?'1 mensagem aguardando reenvio.':count+' mensagens aguardando reenvio.';
+  }
 }
 // Dar foco ao campo fecha os painéis de emoji e anexo (chatInputFocus). Quando o foco vem do próprio painel,
 // ele precisa ficar aberto: antes o painel abria e fechava na hora, e o emoji nunca aparecia.
@@ -3436,6 +3442,11 @@ function chat(c){
         <div class="chat-record-actions"><span id="chatRecordCancelHint" class="chat-record-gesture-hint">← cancelar</span><span id="chatRecordLockHint" class="chat-record-gesture-hint">↑ travar</span><button type="button" class="chat-record-cancel-btn" onclick="App.cancelChatRecording()">Cancelar</button></div>
       </div>
       <footer class="chat-composer-wrap">
+        <div id="chatSendStatus" class="chat-send-status hidden">
+          <span role="status"></span>
+          <button type="button" class="btn btn-primary" onclick="App.retryChatSend()">Tentar de novo</button>
+          <button type="button" class="btn btn-secondary" onclick="App.discardFailedChatSend()">Descartar primeiro envio</button>
+        </div>
         <div class="chat-composer">
           <button type="button" class="chat-round-btn chat-emoji-btn" onclick="App.toggleChatEmoji()" title="Emoji">☺</button>
           <div class="chat-input-pill">
@@ -3453,6 +3464,8 @@ function chat(c){
     </div>
   </div>`;
   renderChatMessages(true);renderChatPinned();renderChatReplyPreview();renderChatPresence();touchChatPresence(false);updateChatComposerState();syncChatViewportHeight();bindChatTouchGuard();bindChatSwipeReply();bindChatLongPress();
+  const profileId=currentProfile()?.id;
+  if(chatOutbox.has(profileId))processChatQueue(profileId);
   setTimeout(()=>{
     const input=document.getElementById('chatInput');
     if(window.innerWidth>760)input?.focus({preventScroll:true});
@@ -3672,48 +3685,78 @@ function cancelChatRecording(){
   chatRecordingCancelled=false;resetChatRecordGesture()
 }
 // Envio como num aplicativo de mensagens: a caixa limpa na hora e o teclado continua aberto; as mensagens
-// entram numa fila e sobem em ordem (dá para mandar várias seguidas). Se uma falhar, o texto volta para a caixa.
-const chatSendQueue=[];
+// A fila mantém a ordem e preserva cada envio completo até o banco confirmar.
+const chatOutbox=new Map();
 async function sendChatMessage(){
   const p=currentProfile(),input=document.getElementById('chatInput');if(!p)return;
   const text=String(input?.value||'').trim();
   if(!text&&!chatPendingAttachment)return toast('Digite uma mensagem ou adicione um anexo.');
-  if(!chatCollection||!cloudReady)return toast('Conecte-se à internet para enviar mensagens.');
+  if(!chatCollection||!cloudReady||!chatUid())return toast('Conecte-se à internet para enviar mensagens.');
   if(chatPendingAttachment?.dataUrl?.length>(chatPendingAttachment?.kind==='audio'?CHAT_AUDIO_MAX_DATAURL:CHAT_FILE_MAX_DATAURL))return toast('O anexo ultrapassa o limite do chat.');
-  const job={p,text,attachment:chatPendingAttachment?cloneData(chatPendingAttachment):null,reply:chatReplyTarget?cloneData(chatReplyTarget):null};
-  flyChatGhost(text||(job.attachment?'📎 '+(job.attachment.name||'Anexo'):''));
+  const file=chatPendingAttachment;
+  const ref=chatCollection.doc();
+  const mediaRef=file?.dataUrl&&chatMediaCollection?chatMediaCollection.doc():null;
+  const meta=mediaRef?chatAttachmentMeta(file):null;
+  const senderUid=chatUid();
+  const createdAt=nowISO();
+  const msg={senderId:p.id,senderUid,senderName:p.name,senderRole:p.role||'Servidor / Outro',senderEmoji:p.avatarEmoji||'',text:text.slice(0,2000),attachment:mediaRef?{...meta,mediaId:mediaRef.id}:file,reply:chatReplyTarget,createdAt};
+  const mentions=chatMentionsIn(msg.text);
+  if(mentions.length)msg.mentions=mentions;
+  if(/(^|[\s(])@todos\b/i.test(msg.text))msg.mentionAll=true;
+  const media=mediaRef?{...meta,dataUrl:file.dataUrl,ownerId:p.id,ownerUid:senderUid,ownerName:p.name,createdAt}:null;
+  const queue=chatOutbox.get(p.id)||{jobs:[],sending:false,failed:false};
+  queue.jobs.push({ref,msg,mediaRef,media});
+  chatOutbox.set(p.id,queue);
+  flyChatGhost(text||(file?'📎 '+(file.name||'Anexo'):''));
   if(input){input.value='';input.style.height='40px';if(document.activeElement!==input&&window.innerWidth>760)input.focus({preventScroll:true})}
   document.getElementById('chatMentionBox')?.classList.add('hidden');
   chatPendingAttachment=null;chatReplyTarget=null;renderChatAttachmentPreview();renderChatReplyPreview();toggleChatAttachMenu(false);chatAutoScroll=true;
   clearTimeout(chatTypingTimer);chatTypingSentAt=0;touchChatPresence(false);updateChatComposerState();
-  chatSendQueue.push(job);processChatQueue();
+  processChatQueue(p.id);
 }
-async function processChatQueue(){
-  if(chatSending)return;chatSending=true;
+function retryChatSend(){
+  const id=currentProfile()?.id,queue=chatOutbox.get(id);
+  if(!queue?.failed||queue.sending)return;
+  if(!cloudReady||navigator.onLine===false)return toast('Conecte-se à internet para tentar de novo.');
+  queue.failed=false;
+  updateChatComposerState();
+  processChatQueue(id);
+}
+function discardFailedChatSend(){
+  const id=currentProfile()?.id,queue=chatOutbox.get(id);
+  if(!queue?.failed||queue.sending)return;
+  if(!confirm('Descartar o primeiro envio pendente?'))return;
+  queue.jobs.shift();
+  queue.failed=queue.jobs.length>0;
+  if(!queue.failed)chatOutbox.delete(id);
+  updateChatComposerState();
+}
+async function processChatQueue(profileId){
+  const queue=chatOutbox.get(profileId);
+  if(!queue||queue.failed||queue.sending)return;
+  queue.sending=true;
   try{
-    while(chatSendQueue.length){
-      const job=chatSendQueue[0];let mediaId='';
+    while(queue.jobs.length&&currentProfile()?.id===profileId){
+      const {ref,msg,mediaRef,media}=queue.jobs[0];
       try{
-        let attachment=null;
-        if(job.attachment){const stored=await storeChatMedia(job.attachment,job.p);attachment=stored.attachment;mediaId=stored.mediaId}
-        const msg={senderId:job.p.id,senderUid:chatUid(),senderName:job.p.name,senderRole:job.p.role||'Servidor / Outro',senderEmoji:job.p.avatarEmoji||'',text:job.text.slice(0,2000),attachment,reply:job.reply,createdAt:nowISO()};
-        const mentions=chatMentionsIn(job.text);if(mentions.length)msg.mentions=mentions;if(/(^|[\s(])@todos\b/i.test(job.text))msg.mentionAll=true;
-        const ref=await chatCollection.add(msg);playChatTone('send');
-        sendChatPush({...msg,id:ref.id});
-        chatSendQueue.shift();
+        const batch=fbStore.batch();
+        if(mediaRef)batch.set(mediaRef,media);
+        batch.set(ref,msg);
+        await batch.commit();
       }catch(err){
         console.error('Enviar chat:',err);
-        if(mediaId&&chatMediaCollection)chatMediaCollection.doc(mediaId).delete().catch(()=>{});
-        // devolve o que não foi enviado para a caixa (sem apagar o que a pessoa já começou a digitar)
-        const left=chatSendQueue.splice(0),input=document.getElementById('chatInput'),back=left.map(j=>j.text).filter(Boolean).join('\n');
-        if(input&&back){input.value=back+(input.value.trim()?'\n'+input.value:'');chatAutoGrow(input)}
-        if(!chatPendingAttachment&&left[0]?.attachment){chatPendingAttachment=left[0].attachment;renderChatAttachmentPreview()}
-        if(!chatReplyTarget&&left[0]?.reply){chatReplyTarget=left[0].reply;renderChatReplyPreview()}
-        updateChatComposerState();
-        toast(navigator.onLine===false?'Sem internet: a mensagem voltou para a caixa. Envie de novo quando conectar.':'Não foi possível enviar a mensagem. Ela voltou para a caixa; tente de novo.');
+        queue.failed=true;
+        break;
       }
+      queue.jobs.shift();
+      try{sendChatPush({...msg,id:ref.id});playChatTone('send')}
+      catch(err){console.warn('Avisar envio do chat:',err)}
     }
-  }finally{chatSending=false}
+  }finally{
+    queue.sending=false;
+    if(!queue.jobs.length)chatOutbox.delete(profileId);
+    updateChatComposerState();
+  }
 }
 async function openChatImage(id){
   const m=chatMessages.find(x=>x.id===id);if(!m?.attachment||m.attachment.kind!=='image')return;

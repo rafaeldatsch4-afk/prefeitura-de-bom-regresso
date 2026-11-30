@@ -1,4 +1,4 @@
-const CACHE='bom-regresso-pwa-v55';
+const CACHE='bom-regresso-pwa-v56-chat';
 const SHELL=['/index.html','/pais/','/pais/index.html','/pais/brasao.svg','/prefeitura/','/prefeitura/index.html','/bom-regresso/','/bom-regresso/index.html','/bom-regresso/manifest.webmanifest','/manifest.webmanifest','/app-icon.svg','/integration-manifest.json'];
 
 try{
