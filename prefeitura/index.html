@@ -2138,7 +2138,9 @@ async function acceptFederatedProfile(profile){
   // A senha dos cargos protegidos é pedida na entrada da República; aqui só se pede se ela não tiver sido conferida lá.
   if(level==='municipal'&&isPasswordProtectedProfile(o)&&profile.passwordVerified!==true){
     if(!profileSecretsCollection)return{ok:true,profileId:o.id,requiresPassword:true,reason:'Conecte-se ao Firebase para validar a senha.'};
-    const configured=await protectedProfileHasSecret(o.id);
+    let configured;
+    try{configured=await protectedProfileHasSecret(o.id)}
+    catch(err){console.error('Verificar credencial:',err);return{ok:true,profileId:o.id,requiresPassword:true,reason:'Não foi possível verificar a senha agora.'}}
     if(!configured)rhPasswordSetupModal(o.id,true,false);else rhPasswordLoginModal(o.id);
     return{ok:true,profileId:o.id,requiresPassword:true,configured}
   }
@@ -2220,8 +2222,6 @@ function passwordProblem(p){
   if(WEAK_PASSWORDS.has(p.toLowerCase())||/^(.)\1+$/.test(p))return 'Essa senha é muito fácil de adivinhar. Escolha outra.';
   return ''
 }
-// Comparação sem atalho: leva o mesmo tempo acertando ou errando no começo.
-function sameHash(a,b){a=String(a||'');b=String(b||'');let d=a.length^b.length;for(let i=0;i<Math.max(a.length,b.length);i++)d|=(a.charCodeAt(i)||0)^(b.charCodeAt(i)||0);return d===0}
 async function deriveRHPassword(password,salt,iterations=120000){
   if(!window.crypto?.subtle)throw new Error('Criptografia do navegador indisponível.');
   const enc=new TextEncoder();
@@ -2253,31 +2253,22 @@ async function setRHPasswordForProfile(profile,password,currentPassword){
 }
 async function verifyRHPassword(profile,password){
   if(!profile?.id)return false;
-  const secret=await getProtectedProfileSecret(profile.id);
-  if(!secret?.hash||!secret?.salt||Number(secret.schemaVersion||0)<PASSWORD_SCHEMA_VERSION)return false;
-  const iterations=Number(secret.iterations)||120000,hash=await deriveRHPassword(password,secret.salt,iterations);
-  if(!sameHash(hash,secret.hash))return false;
-  if(iterations<PASSWORD_ITERATIONS)upgradeRHPassword(profile,password,secret).catch(err=>console.warn('Atualizar proteção da senha:',err));
-  return true
-}
-// Refaz o resumo da senha com mais rodadas, sem a pessoa perceber.
-async function upgradeRHPassword(profile,password){
-  await senhaApi({op:'trocar',profileId:profile.id,atual:password,nova:password})
+  try{
+    await senhaApi({op:'validar',profileId:profile.id,senha:password});
+    return true
+  }catch(err){
+    if(['senha_incorreta','sem_senha'].includes(err.info?.error))return false;
+    throw err
+  }
 }
 // Depois de 3 erros seguidos, espera cada vez maior antes da próxima tentativa (5 s, 10 s, 20 s… até 5 min).
 const loginFails=new Map();
 function loginWait(id){const f=loginFails.get(id);if(!f||f.n<3)return 0;return Math.max(0,f.until-Date.now())}
 function noteLoginFail(id){const f=loginFails.get(id)||{n:0,until:0};f.n++;if(f.n>=3)f.until=Date.now()+Math.min(300000,5000*2**(f.n-3));loginFails.set(id,f)}
-async function getProtectedProfileSecret(profileId){
-  if(!profileSecretsCollection||!profileId)return null;
-  try{
-    const snap=await profileSecretsCollection.doc(profileId).get();
-    return snap.exists?snap.data():null
-  }catch(err){console.error('Ler credencial protegida:',err);return null}
-}
 async function protectedProfileHasSecret(profileId){
-  const s=await getProtectedProfileSecret(profileId);
-  return !!(s?.hash&&s?.salt&&Number(s.schemaVersion||0)>=PASSWORD_SCHEMA_VERSION)
+  if(!profileSecretsCollection||!profileId)return false;
+  const {configured}=await senhaApi({op:'status',profileId});
+  return configured
 }
 function clearLegacyPasswordFields(profile){
   if(!profile)return;
@@ -2309,7 +2300,7 @@ async function verifyRHLogin(id){
     const ok=await verifyRHPassword(p,password);
     if(!ok){noteLoginFail(id);document.getElementById('rhLoginError')?.classList.remove('hidden');document.getElementById('rhLoginPassword')?.select();return}
     loginFails.delete(id);closeModal();completeRHLogin(p)
-  }catch(err){console.error(err);toast('Não foi possível verificar a senha.')}
+  }catch(err){console.error(err);toast(err.status===429?'Muitas tentativas erradas. Aguarde alguns minutos.':'Não foi possível verificar a senha.')}
 }
 async function resetProtectedProfilePassword(id){
   if(!requireFull())return;
@@ -3762,7 +3753,13 @@ async function saveOperatorRoleAndEnter(id){
   if(!o||!role)return toast('Selecione o cargo.');
   if(!validateRoleSlot(role,o.id))return;
   o.role=role;o.updatedAt=nowISO();syncOperatorEmployee(o);save();closeModal();
-  if(isPasswordProtectedProfile(o)&&!(await protectedProfileHasSecret(o.id))){rhPasswordSetupModal(o.id,true);return}
+  if(isPasswordProtectedProfile(o)){
+    try{
+      if(await protectedProfileHasSecret(o.id))rhPasswordLoginModal(o.id);
+      else rhPasswordSetupModal(o.id,true)
+    }catch(err){console.error('Verificar credencial:',err);toast('Não foi possível verificar a senha agora.')}
+    return
+  }
   db.currentOperator=o.name;db.currentOperatorId=o.id;page='home';sub='';pushAppHistory('home','');render();toast('Perfil atualizado.')
 }
 function safeHex(v,fallback){return /^#[0-9a-f]{6}$/i.test(String(v||''))?v:fallback}
@@ -4014,7 +4011,7 @@ async function removeOperatorProfile(id){
   if(['Prefeito','Vice-prefeito'].includes(currentRole())&&['national','state'].includes(o.governmentLevel))return accessDenied();
   if(db.currentOperatorId===id)return toast('Troque para outro perfil autorizado antes de remover o perfil que está em uso.');
   if(!confirm(`Remover "${o.name}" do sistema? Isso não é banimento: o perfil poderá ser cadastrado novamente depois. Os pagamentos e históricos antigos serão preservados.`))return;
-  try{await removeRepublicProfileForMunicipal(o)}catch(err){console.error('Remover perfil compartilhado:',err);return toast(err.message||'Não foi possível remover o perfil compartilhado.')}
+  try{await removeRepublicProfileForMunicipal(o)}catch(err){console.error('Remover perfil compartilhado:',err);return toast('Não foi possível remover o perfil compartilhado.')}
   const opBefore=removableOperatorSnapshot(o);
   const linked=db.employees.filter(e=>e.operatorId===id).map(cloneData);
   db.operators=db.operators.filter(x=>x.id!==id);
@@ -4029,9 +4026,11 @@ async function enter(){
   if(!o.role){completeRoleModal(o.id);return}
   if(isPasswordProtectedProfile(o)){
     if(!profileSecretsCollection){toast('Conecte-se à internet para entrar neste perfil protegido.');return}
-    const configured=await protectedProfileHasSecret(o.id);
-    if(!configured){rhPasswordSetupModal(o.id,true,true);return}
-    rhPasswordLoginModal(o.id);return
+    try{
+      if(await protectedProfileHasSecret(o.id))rhPasswordLoginModal(o.id);
+      else rhPasswordSetupModal(o.id,true,true)
+    }catch(err){console.error('Verificar credencial:',err);toast('Não foi possível verificar a senha agora.')}
+    return
   }
   db.currentOperator=o.name;db.currentOperatorId=o.id;syncOperatorEmployee(o);save();
   chatUnread=Number(localStorage.getItem(chatUnreadStorageKey())||0)||0;recalculateChatUnread();
@@ -4818,7 +4817,7 @@ function ensurePdfLib(){
   if(pdfLibPromise)return pdfLibPromise;
   pdfLibPromise=new Promise((resolve,reject)=>{
     const s=document.createElement('script');
-    s.src='https://cdn.jsdelivr.net/npm/jspdf@2.5.2/dist/jspdf.umd.min.js';s.integrity='sha384-en/ztfPSRkGfME4KIm05joYXynqzUgbsG5nMrj/xEFAHXkeZfO3yMK8QQ+mP7p1/';s.crossOrigin='anonymous';
+    s.src='https://cdn.jsdelivr.net/npm/jspdf@4.2.1/dist/jspdf.umd.min.js';s.integrity='sha384-qovJwSBbRDPP5cEjCp8S0UP66wrvnjaa60XMOGzTNanrThcrGfXfnZkvgY8N1KT3';s.crossOrigin='anonymous';
     s.async=true;
     s.onload=()=>window.jspdf?.jsPDF?resolve(window.jspdf):reject(new Error('Biblioteca de PDF indisponível.'));
     s.onerror=()=>reject(new Error('Não foi possível carregar a biblioteca de PDF.'));

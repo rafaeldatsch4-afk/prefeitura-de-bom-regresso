@@ -13,8 +13,19 @@ module.exports=async function handler(req,res){
   try{
     const id=S.cleanId(b.profileId);if(!id)return res.status(400).json({error:'perfil'});
     const ns=S.nsOf(b.ns);
+    if(b.op==='status'){
+      const secret=await G.fsGet('profileSecrets_'+ns+'/'+id);
+      return res.status(200).json({configured:!!(secret?.hash&&secret?.salt)});
+    }
+    if(b.op==='validar'){
+      if(typeof b.senha!=='string'||!b.senha.length||b.senha.length>200)return res.status(400).json({error:'senha_invalida'});
+      const result=await S.confere(id,b.senha,ns);
+      if(!result.ok)return res.status(result.status).json(result);
+      return res.status(200).json({ok:true});
+    }
     if(b.op==='trocar'){
       // Troca a própria senha (ou só refaz o resumo com mais rodadas: atual = nova).
+      if(typeof b.atual!=='string'||typeof b.nova!=='string'||b.atual.length>200||b.nova.length>200)return res.status(400).json({error:'senha_invalida'});
       const bad=S.problema(b.nova);if(bad&&b.nova!==b.atual)return res.status(400).json({error:'fraca',mensagem:bad});
       const c=await S.confere(id,b.atual,ns);if(!c.ok)return res.status(c.status).json(c);
       await S.grava(id,b.nova,c.segredo.role||await S.cargo(id,ns),ns);return res.status(200).json({ok:true});

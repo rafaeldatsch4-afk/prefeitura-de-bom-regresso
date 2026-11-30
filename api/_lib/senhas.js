@@ -21,9 +21,12 @@ async function falhou(id,ns){const t=await G.fsGet(tentativas(id,ns)).catch(()=>
   await G.fsSetRawFields(tentativas(id,ns),G.encode({n,ate:n>=MAX_FALHAS?new Date(Date.now()+BLOQUEIO).toISOString():''}).mapValue.fields)}
 const zera=(id,ns)=>G.fsDelete(tentativas(id,ns)).catch(()=>{});
 async function confere(id,senha,ns){
+  if(typeof senha!=='string'||!senha.length||senha.length>200)return {status:400,error:'senha_invalida'};
   const espera=await bloqueado(id,ns);if(espera)return {status:429,error:'bloqueado',segundos:Math.ceil(espera/1000)};
   const s=await G.fsGet('profileSecrets_'+ns+'/'+id);if(!s?.hash||!s?.salt)return {status:404,error:'sem_senha'};
-  if(!igual(hash(senha,s.salt,Number(s.iterations)||120000),s.hash)){await falhou(id,ns);await G.sleep(800);return {status:403,error:'senha_incorreta'}}
+  const iterations=Number(s.iterations)||120000;
+  if(!Number.isInteger(iterations)||iterations<100000||iterations>ITER)return {status:403,error:'senha_incorreta'};
+  if(!igual(hash(senha,s.salt,iterations),s.hash)){await falhou(id,ns);await G.sleep(800);return {status:403,error:'senha_incorreta'}}
   await zera(id,ns);return {ok:true,segredo:s};
 }
 async function grava(id,senha,role,ns){
