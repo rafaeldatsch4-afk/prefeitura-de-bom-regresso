@@ -865,7 +865,6 @@ async function pwHash(password,salt,iterations){
   const key=await crypto.subtle.importKey('raw',new TextEncoder().encode(String(password||'')),'PBKDF2',false,['deriveBits']);
   return pwB64(new Uint8Array(await crypto.subtle.deriveBits({name:'PBKDF2',salt:pwBytes(salt),iterations,hash:'SHA-256'},key,256)))
 }
-const pwSame=(a,b)=>{a=String(a||'');b=String(b||'');let d=a.length^b.length;for(let i=0;i<Math.max(a.length,b.length);i++)d|=(a.charCodeAt(i)||0)^(b.charCodeAt(i)||0);return d===0};
 const pwSecretRef=id=>countryStore.collection('profileSecrets_v5').doc(id);
 async function senhaApi(body){
   const user=countryAuthUser();if(!user)throw new Error('sem sessão');
@@ -879,7 +878,7 @@ function pwFail(id){const f=pwFails.get(id)||{n:0,until:0};f.n++;if(f.n>=3)f.unt
 async function startPasswordStep(p){
   loginMode='password';pwStep={id:p.id,state:'checking',error:'',busy:false};render();
   if(!countryReady||!countryStore){pwStep.state='offline';render();return}
-  try{const snap=await pwSecretRef(p.id).get(),d=snap.exists?snap.data():null;if(pwStep.id!==p.id)return;pwStep.state=d?.hash&&d?.salt&&Number(d.schemaVersion||0)>=PW_SCHEMA?'enter':'create'}
+  try{const {configured}=await senhaApi({op:'status',profileId:p.id});if(pwStep.id!==p.id)return;pwStep.state=configured?'enter':'create'}
   catch(err){console.error('Senha do perfil:',err);pwStep.state='offline'}
   render()
 }
@@ -911,16 +910,19 @@ document.addEventListener('submit',async e=>{
   pwStep.busy=true;pwStep.error='';render();
   try{
     if(form.id==='pwCreateForm'){
-      const snap=await pwSecretRef(p.id).get();
-      if(snap.exists&&snap.data()?.hash){pwStep.busy=false;pwStep.state='enter';pwStep.error='Este perfil já tem senha. Digite a senha para entrar.';render();return}
+      const {configured}=await senhaApi({op:'status',profileId:p.id});
+      if(configured){pwStep.busy=false;pwStep.state='enter';pwStep.error='Este perfil já tem senha. Digite a senha para entrar.';render();return}
       await pwStore(p,v('a'));finishPasswordLogin(p);return
     }
-    const snap=await pwSecretRef(p.id).get(),d=snap.exists?snap.data():null;
-    if(!d?.hash){pwStep.busy=false;pwStep.state='create';pwStep.error='';render();return}
-    const it=Number(d.iterations)||120000,ok=pwSame(await pwHash(v('senha'),d.salt,it),d.hash);
-    if(!ok){pwFail(p.id);pwStep.busy=false;pwStep.error='Senha incorreta.';render();return}
-    // Senha antiga com menos rodadas: o servidor refaz o resumo (o banco não deixa o aparelho sobrescrever uma senha).
-    if(it<PW_ITERATIONS)senhaApi({op:'trocar',profileId:p.id,atual:v('senha'),nova:v('senha')}).catch(err=>console.warn('Atualizar proteção da senha:',err));
+    try{await senhaApi({op:'validar',profileId:p.id,senha:v('senha')})}
+    catch(err){
+      pwStep.busy=false;
+      if(err.info?.error==='sem_senha'){pwStep.state='create';pwStep.error=''}
+      else if(err.info?.error==='senha_incorreta'){pwFail(p.id);pwStep.error='Senha incorreta.'}
+      else if(err.status===429){pwStep.error='Muitas tentativas erradas. Aguarde alguns minutos.'}
+      else throw err;
+      render();return
+    }
     finishPasswordLogin(p)
   }catch(err){console.error('Senha do perfil:',err);pwStep.busy=false;pwStep.error='Não foi possível conferir a senha agora.';render()}
 });
@@ -1993,7 +1995,7 @@ function ensurePdfLib(){
   if(pdfLibPromise)return pdfLibPromise;
   pdfLibPromise=new Promise((resolve,reject)=>{
     const s=document.createElement('script');
-    s.src='https://cdn.jsdelivr.net/npm/jspdf@2.5.2/dist/jspdf.umd.min.js';s.integrity='sha384-en/ztfPSRkGfME4KIm05joYXynqzUgbsG5nMrj/xEFAHXkeZfO3yMK8QQ+mP7p1/';s.crossOrigin='anonymous';s.async=true;
+    s.src='https://cdn.jsdelivr.net/npm/jspdf@4.2.1/dist/jspdf.umd.min.js';s.integrity='sha384-qovJwSBbRDPP5cEjCp8S0UP66wrvnjaa60XMOGzTNanrThcrGfXfnZkvgY8N1KT3';s.crossOrigin='anonymous';s.async=true;
     s.onload=()=>window.jspdf?.jsPDF?resolve(window.jspdf):reject(new Error('Biblioteca de PDF indisponível.'));
     s.onerror=()=>reject(new Error('Não foi possível carregar a biblioteca de PDF. Verifique a internet.'));
     document.head.appendChild(s)
@@ -2074,7 +2076,7 @@ document.addEventListener('click',async e=>{
   const b=e.target.closest('[data-report-pdf]');if(!b||b.disabled)return;
   b.disabled=true;const was=b.textContent;b.textContent='⏳ Gerando PDF…';
   try{const doc=await buildReportPdf();downloadFile(`relatorio-${plainText(reportScope().nome).replace(/[^a-z0-9]+/g,'-')}-${fileStamp()}.pdf`,doc.output('blob'));showToast('✓ Relatório baixado')}
-  catch(err){console.error('Relatório em PDF:',err);alert(err?.message||'Não foi possível gerar o PDF agora.')}
+  catch(err){console.error('Relatório em PDF:',err);alert('Não foi possível gerar o PDF agora.')}
   finally{b.disabled=false;b.textContent=was}
 });
 

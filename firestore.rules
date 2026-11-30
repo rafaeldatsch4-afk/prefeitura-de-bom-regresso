@@ -73,15 +73,14 @@ service cloud.firestore {
       allow write: if signedIn() && carrierId.size() <= 120;
     }
 
-    // Resumo das senhas (PBKDF2): pode ser lido por id, mas a lista inteira não pode ser baixada
+    // Resumo das senhas (PBKDF2): leitura exclusiva pelo servidor.
     // (profileSecrets_ind1 é o da cópia independente, com as mesmas regras)
     match /{secrets}/{profileId} {
-      allow get: if signedIn() && secrets in ['profileSecrets_v5', 'profileSecrets_ind1'];
-      allow list: if false;
+      allow read: if false;
       // O aparelho só cria a senha que ainda não existe. Trocar ou redefinir passa pelo servidor (/api/senha),
       // que confere a senha atual ou a de quem tem acesso total. Antes qualquer visitante sobrescrevia a senha de qualquer perfil.
       allow create: if signedIn() && secrets in ['profileSecrets_v5', 'profileSecrets_ind1'] && request.resource.data.hash is string && request.resource.data.salt is string
-        && request.resource.data.iterations is int && request.resource.data.iterations >= 100000
+        && request.resource.data.iterations is int && request.resource.data.iterations == 600000
         && request.resource.data.hash.size() <= 200 && request.resource.data.salt.size() <= 200;
       allow update, delete: if false;
     }
